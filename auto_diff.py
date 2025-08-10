@@ -497,28 +497,19 @@ def gradients(output_node: Node, nodes: List[Node]) -> List[Node]:
 
     dfs(output_node)
 
-    topo = list(reversed(post))  # reverse post-order
-
-    # Accumulate grads here; seed output's gradient as ones_like(output)
-    grad_map: Dict[Node, Node] = {}
-    grad_map[output_node] = ones_like(output_node)
-
-    # Iterate once in topo order: each node consumes its total grad once,
-    # produces partials for its inputs, and we accumulate into children.
-    for n in topo:
-        g = grad_map.get(n, None)
-        if g is None:
-            # Unreached in backprop; skip
+    grad_map = {output_node: ones_like(output_node)}
+    for n in reversed(post):
+        # itself
+        if n not in grad_map or n.op == placeholder:
             continue
-        if not n.inputs:
-            # Placeholders/leaves – nothing to propagate
-            continue
+        g = grad_map[n]
+        # update child's
         in_partials = n.op.gradient(n, g)
         for child, part in zip(n.inputs, in_partials):
-            if child in grad_map:
-                grad_map[child] = grad_map[child] + part
-            else:
+            if child not in grad_map:
                 grad_map[child] = part
+            else:
+                grad_map[child] += part
 
     # Collect gradients for requested nodes (zeros if unreachable)
     return [grad_map.get(n, zeros_like(n)) for n in nodes]
