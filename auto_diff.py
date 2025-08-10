@@ -204,12 +204,13 @@ class MulOp(Op):
 
     def compute(self, node: Node, input_values: List[np.ndarray]) -> np.ndarray:
         """Return the element-wise multiplication of input values."""
-        """TODO: Your code here"""
+        assert len(input_values) == 2
+        return input_values[0] * input_values[1]
 
     def gradient(self, node: Node, output_grad: Node) -> List[Node]:
         """Given gradient of multiplication node, return partial adjoint to each input."""
-        """TODO: Your code here"""
-
+        A, B = node.inputs
+        return [output_grad * B, output_grad * A]
 
 class MulByConstOp(Op):
     """Op to element-wise multiply a node by a constant."""
@@ -224,11 +225,13 @@ class MulByConstOp(Op):
 
     def compute(self, node: Node, input_values: List[np.ndarray]) -> np.ndarray:
         """Return the element-wise multiplication of the input value and the constant."""
-        """TODO: Your code here"""
+        assert len(input_values) == 1
+        return input_values[0] * node.constant
 
     def gradient(self, node: Node, output_grad: Node) -> List[Node]:
         """Given gradient of multiplication node, return partial adjoint to the input."""
         """TODO: Your code here"""
+        return [output_grad * node.constant]
 
 
 class DivOp(Op):
@@ -244,10 +247,14 @@ class DivOp(Op):
     def compute(self, node: Node, input_values: List[np.ndarray]) -> np.ndarray:
         """Return the element-wise division of input values."""
         """TODO: Your code here"""
+        assert len(input_values) == 2
+        return input_values[0] / input_values[1]
 
     def gradient(self, node: Node, output_grad: Node) -> List[Node]:
         """Given gradient of division node, return partial adjoint to each input."""
         """TODO: Your code here"""
+        A, B = node.inputs
+        return [output_grad / B, (-1) * output_grad * A / (B * B)]
 
 
 class DivByConstOp(Op):
@@ -264,11 +271,14 @@ class DivByConstOp(Op):
     def compute(self, node: Node, input_values: List[np.ndarray]) -> np.ndarray:
         """Return the element-wise division of the input value and the constant."""
         """TODO: Your code here"""
+        assert len(input_values) == 1
+        return input_values[0] / node.constant
 
     def gradient(self, node: Node, output_grad: Node) -> List[Node]:
         """Given gradient of division node, return partial adjoint to the input."""
         """TODO: Your code here"""
-
+        A = node.inputs[0]
+        return [output_grad / node.constant]
 
 class MatMulOp(Op):
     """Matrix multiplication op of two nodes."""
@@ -311,19 +321,36 @@ class MatMulOp(Op):
         always 2d numpy.ndarray.
         """
         """TODO: Your code here"""
+        assert len(input_values) == 2
+        A, B = input_values
+        if node.attrs["trans_A"]:
+            A = A.T
+        if node.attrs["trans_B"]:
+            B = B.T
+        return A @ B
 
     def gradient(self, node: Node, output_grad: Node) -> List[Node]:
-        """Given gradient of matmul node, return partial adjoint to each input.
+        A_node, B_node = node.inputs
+        trans_A = node.attrs.get("trans_A", False)
+        trans_B = node.attrs.get("trans_B", False)
 
-        Note
-        ----
-        - Same as the `compute` method, you can assume that the input are 2d matrices.
-        However, it would be a good exercise to think about how to handle
-        more general cases, i.e., when input can be either 1d vectors,
-        2d matrices, or multi-dim tensors.
-        - You may want to look up some materials for the gradients of matmul.
-        """
-        """TODO: Your code here"""
+        # Grad w.r.t. A
+        if not trans_A:
+            # dL/dA = G @ (B_eff)^T
+            grad_A = matmul(output_grad, B_node, trans_B=not trans_B)
+        else:
+            # dL/dA = B_eff @ G^T
+            grad_A = matmul(B_node, output_grad, trans_A=trans_B, trans_B=True)
+
+        # Grad w.r.t. B
+        if not trans_B:
+            # dL/dB = (A_eff)^T @ G
+            grad_B = matmul(A_node, output_grad, trans_A=not trans_A)
+        else:
+            # dL/dB = G^T @ A_eff
+            grad_B = matmul(output_grad, A_node, trans_A=True, trans_B=trans_A)
+
+        return [grad_A, grad_B]
 
 
 class ZerosLikeOp(Op):
@@ -403,6 +430,20 @@ class Evaluator:
             The list of values for nodes in `eval_nodes` field.
         """
         """TODO: Your code here"""
+        computed_values = {}
+        def compute_node(node: Node) -> np.ndarray:
+            if node in computed_values:
+                return computed_values[node]
+            if node.op == placeholder:
+                if node not in input_values:
+                    raise ValueError("the value of any needed input node is not given in the dictionary")
+                value = input_values[node]
+            else:
+                inputs = [compute_node(child) for child in node.inputs]
+                value = node.op.compute(node, inputs)
+            computed_values[node] = value
+            return value
+        return [compute_node(n) for n in self.eval_nodes]
 
 
 def gradients(output_node: Node, nodes: List[Node]) -> List[Node]:
@@ -423,5 +464,61 @@ def gradients(output_node: Node, nodes: List[Node]) -> List[Node]:
     grad_nodes: List[Node]
         A list of gradient nodes, one for each input nodes respectively.
     """
+    """
+    Construct the backward computational graph, which takes gradient
+    of given output node with respect to each node in input list.
+    Return the list of gradient nodes, one for each node in the input list.
 
-    """TODO: Your code here"""
+    Parameters
+    ----------
+    output_node: Node
+        The output node to take gradient of, whose gradient is 1.
+
+    nodes: List[Node]
+        The list of nodes to take gradient with regard to.
+
+    Returns
+    -------
+    grad_nodes: List[Node]
+        A list of gradient nodes, one for each input nodes respectively.
+    """
+    # Build post-order over nodes reachable from output_node, then reverse it
+    # to get reverse-postorder (a valid topological order following inputs).
+    visited = set()
+    post = []
+
+    def dfs(n: Node) -> None:
+        if n in visited:
+            return
+        visited.add(n)
+        for c in n.inputs:
+            dfs(c)
+        post.append(n)
+
+    dfs(output_node)
+
+    topo = list(reversed(post))  # reverse post-order
+
+    # Accumulate grads here; seed output's gradient as ones_like(output)
+    grad_map: Dict[Node, Node] = {}
+    grad_map[output_node] = ones_like(output_node)
+
+    # Iterate once in topo order: each node consumes its total grad once,
+    # produces partials for its inputs, and we accumulate into children.
+    for n in topo:
+        g = grad_map.get(n, None)
+        if g is None:
+            # Unreached in backprop; skip
+            continue
+        if not n.inputs:
+            # Placeholders/leaves – nothing to propagate
+            continue
+        in_partials = n.op.gradient(n, g)
+        for child, part in zip(n.inputs, in_partials):
+            if child in grad_map:
+                grad_map[child] = grad_map[child] + part
+            else:
+                grad_map[child] = part
+
+    # Collect gradients for requested nodes (zeros if unreachable)
+    return [grad_map.get(n, zeros_like(n)) for n in nodes]
